@@ -32,9 +32,10 @@ if (( ${#missing[@]} )); then
 fi
 echo "  TEXMFHOME = $(kpsewhich -var-value TEXMFHOME)"
 
-step "2/5  Command -> $BIN_DIR/create_latex"
+step "2/5  Commands -> $BIN_DIR/create_latex, $BIN_DIR/build_tex"
 mkdir -p "$BIN_DIR"
 install -m 755 "$HERE/create_latex" "$BIN_DIR/create_latex"
+install -m 755 "$HERE/build_tex"    "$BIN_DIR/build_tex"
 
 step "3/5  Built-in templates -> $DATA_DIR/templates"
 mkdir -p "$DATA_DIR/templates"
@@ -131,5 +132,5 @@ Add journal/university templates with --add-template: see "Installing new
 templates" in README.md.
 
 Open a NEW terminal (or run:  source ~/.bashrc), then try:
-  create_latex test_paper article && cd test_paper && ./build.sh
+  create_latex test_paper article && cd test_paper && build_tex
 EOF

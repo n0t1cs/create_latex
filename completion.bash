@@ -40,3 +40,6 @@ _create_latex() {
   (( pos == 1 )) && COMPREPLY=($(compgen -W "$templates" -- "$cur"))
 }
 complete -F _create_latex create_latex
+
+# build_tex [watch|open|clean]
+complete -W "watch open clean --help" build_tex

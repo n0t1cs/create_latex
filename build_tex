@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  build_tex — find the LaTeX project you are in and run its build.sh
+#
+#    build_tex            compile            (= ./build.sh)
+#    build_tex watch      recompile on save  (any argument is passed to build.sh)
+#    build_tex open | clean
+#
+#  Where it looks, in order:
+#    1. the current folder and the folders above it (up to your home folder),
+#       so it also works from Chapters/, figures/ or build/
+#    2. up to 3 levels below the current folder; if it finds several projects
+#       it asks which one to build
+#  A folder counts as a LaTeX project when it has a build.sh next to a .tex file,
+#  so build scripts of other kinds of projects are never run.
+# =============================================================================
+set -euo pipefail
+
+case "${1:-}" in
+  -h|--help) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+is_project() { [[ -f "$1/build.sh" ]] && compgen -G "$1/*.tex" >/dev/null; }
+
+find_up() {
+  local d=$PWD
+  while :; do
+    if is_project "$d"; then printf '%s\n' "$d"; return 0; fi
+    [[ $d == / || $d == "$HOME" ]] && return 1
+    d=$(dirname "$d")
+  done
+}
+
+find_down() {
+  local f d
+  find . -mindepth 1 -maxdepth 3 \
+       \( -type d \( -name build -o -name '.*' -o -name node_modules \) -prune \) \
+       -o -type f -name build.sh -print 2>/dev/null |
+    while IFS= read -r f; do
+      d=$(dirname "$f")
+      if is_project "$d"; then printf '%s\n' "${d#./}"; fi
+    done | sort
+}
+
+dir=""
+if ! dir=$(find_up); then
+  dir=""
+  mapfile -t found < <(find_down)
+  case ${#found[@]} in
+    0)  echo "build_tex: no LaTeX project here, above, or up to 3 levels below $PWD" >&2
+        echo "           (looking for a build.sh next to a .tex file; create one with create_latex)" >&2
+        exit 1 ;;
+    1)  dir="$PWD/${found[0]}" ;;
+    *)  if [[ -t 0 ]]; then
+          echo "Several LaTeX projects under ${PWD/#$HOME/\~}:"
+          PS3="Build which one? "
+          select d in "${found[@]}"; do
+            [[ -n ${d:-} ]] && { dir="$PWD/$d"; break; }
+          done
+          [[ -n $dir ]] || exit 1
+        else
+          echo "build_tex: several LaTeX projects under $PWD, run it inside one of them:" >&2
+          printf '  %s\n' "${found[@]}" >&2
+          exit 1
+        fi ;;
+  esac
+fi
+
+printf '\033[2mbuild_tex: %s/build.sh %s\033[0m\n' "${dir/#$HOME/\~}" "$*"
+exec bash "$dir/build.sh" "$@"        # bash: works even if build.sh lost its +x bit

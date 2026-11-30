@@ -5,7 +5,7 @@ more. Bash, Linux, TeX Live. No sudo.
 
 ```bash
 create_latex <project_name> report
-cd <project_name> && ./build.sh          # -> main.pdf
+cd <project_name> && build_tex          # or ./build.sh  -> main.pdf
 ```
 
 Every project gets the same layout:
@@ -76,6 +76,22 @@ create_latex --remove-template <name>
 ```
 
 Tab completion works for options, template names and profile names.
+
+### Building: `build_tex`
+
+Inside a project, `build_tex` does the same as `./build.sh`, from any folder of
+the project (also `Chapters/`, `figures/`, `build/`):
+
+```bash
+build_tex            # compile -> main.pdf
+build_tex watch      # recompile on every save (arguments go to build.sh)
+build_tex open | clean
+```
+
+It looks for a `build.sh` next to a `.tex` file in the current folder and the
+folders above it; if there is none, up to 3 levels below, and when it finds
+several projects there it asks which one to build. Build scripts of non-LaTeX
+projects are never run.
 
 ## Example templates
 
@@ -283,7 +299,7 @@ are never touched.
 ## Uninstall
 
 ```bash
-rm -rf ~/.local/bin/create_latex ~/.local/share/create_latex ~/.config/create_latex \
+rm -rf ~/.local/bin/create_latex ~/.local/bin/build_tex ~/.local/share/create_latex ~/.config/create_latex \
        ~/.local/share/bash-completion/completions/create_latex
 # then delete the two "create_latex" lines at the end of ~/.bashrc
 # installed classes: rm -rf ~/texmf/*/*/<name> ~/texmf/fonts/*/*/<name>
