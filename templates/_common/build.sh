@@ -35,7 +35,7 @@ prepare_out() {
 show_errors() {
   local log="$OUT/$MAIN.log" e b
   echo -e "\033[31mBuild failed.\033[0m"
-  e=$( { grep -E -A4 '^(\./|/)?[^ ]+\.tex:[0-9]+: |^! ' "$log" 2>/dev/null || true; } | head -n 30)
+  e=$( { grep -E -A4 '^[^ ]+\.[a-z]+:[0-9]+: |^! ' "$log" 2>/dev/null || true; } | head -n 30)
   [[ -n $e ]] && printf 'First LaTeX errors (%s):\n%s\n' "$log" "$e"
   b=$(bib_problems)
   [[ -n $b ]] && printf '\033[33mBibliography:\033[0m\n  %s\n' "${b//$'\n'/$'\n'  }"
@@ -59,7 +59,7 @@ bib_problems() {      # bibliography errors that latexmk does not stop on
       found "$f" || echo "missing .bib file: $f   (\\addbibresource{$f})"
     done
   fi
-  [[ -f $blg ]] && grep -E "^I couldn't open|^I found no|^ERROR" "$blg" | sort -u | head -n 5
+  [[ -f $blg ]] && grep -E "^I couldn't open|^I found no|^ERROR" "$blg" | grep -v 'no .citation commands' | sort -u | head -n 5 || true
   return 0
 }
 
@@ -76,16 +76,37 @@ summary() {
     echo -e "\033[33mBibliography not built:\033[0m"
     printf '  %s\n' "${b//$'\n'/$'\n'  }"
   fi
+  no_citations_yet && printf '\033[2m%s\033[0m\n' 'note: no \cite{} in the text yet, so the bibliography is empty'
   [[ ${w:-0} -gt 0 ]] && echo -e "\033[33m$w undefined citation/reference warnings (see $log)\033[0m" || true
+}
+
+# After a build with no citations, BibTeX's empty reference list and the old .aux
+# would make the next run fail even once a \cite is added: start those two afresh.
+reset_empty_bibliography() {
+  local bbl="$OUT/$MAIN.bbl"
+  if no_citations_yet || { [[ -f $bbl ]] && grep -q 'thebibliography' "$bbl" && ! grep -q '\\bibitem' "$bbl"; }; then
+    rm -f "$bbl" "$OUT/$MAIN".{aux,blg,fls,fdb_latexmk,log}
+  fi
 }
 
 build_latexmk() {      # rules for glossaries live in .latexmkrc
   local force=()
+  reset_empty_bibliography
   # the last build had bibliography errors: rebuild everything, so a .bib/.bst
   # that has since been added or installed is picked up
   [[ -n $(bib_problems) ]] && force=(-g)
-  latexmk "$LMK_ENGINE" "${LATEX_OPTS[@]}" "${force[@]}" -outdir="$OUT" -silent "$MAIN.tex" >/dev/null 2>&1 || show_errors
+  latexmk "$LMK_ENGINE" "${LATEX_OPTS[@]}" "${force[@]}" -outdir="$OUT" -silent "$MAIN.tex" >/dev/null 2>&1 && return 0
+  # A draft with \bibliography{} but no \cite yet: BibTeX stops with "I found no
+  # \citation commands". That is not an error, so finish the build without BibTeX.
+  # (BibTeX then also writes an empty reference list that LaTeX rejects, so drop it.)
+  if no_citations_yet; then
+    rm -f "$OUT/$MAIN.bbl"
+    latexmk "$LMK_ENGINE" "${LATEX_OPTS[@]}" -g -bibtex- -outdir="$OUT" -silent "$MAIN.tex" >/dev/null 2>&1 && return 0
+  fi
+  show_errors
 }
+
+no_citations_yet() { grep -q 'I found no \\citation commands' "$OUT/$MAIN.blg" 2>/dev/null; }
 
 build_manual() {       # used only when latexmk is not installed
   local pass

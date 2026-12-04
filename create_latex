@@ -4,6 +4,7 @@
 #  MIT License — see README.md for installation and template download links
 #
 #  create_latex [-p <profile>] [--local] <project_name> <template>
+#  create_latex --template <t> | --profile <p> | --info     (inside a project)
 #  create_latex --list | --profiles
 #  create_latex --install-class <name> <folder|zip|file>
 #  create_latex --add-template <name> <folder|zip> [main.tex]
@@ -12,7 +13,7 @@
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: keep '&' literal
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 DATA_DIR="${CREATE_LATEX_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/create_latex}"
 TEMPLATES_DIR="$DATA_DIR/templates"
 CONFIG_FILE="${CREATE_LATEX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/create_latex/config}"
@@ -33,6 +34,13 @@ Usage:
                            default: the template's profile, else default_profile
     --local                also copy the class files into the project
                            (for submission / Overleaf)
+
+  Inside a project (any of its folders):
+  create_latex --template <name>       switch the project to another template:
+                                       new main.tex (old one kept as main.tex.bak)
+  create_latex --profile <name>        switch the author profile: replaces the old
+                                       profile's affiliation/e-mail/... in the text
+  create_latex --info                  template and profile of this project
 
   create_latex --list                  templates, and anything LaTeX is missing
   create_latex --profiles              author profiles in your config
@@ -209,6 +217,228 @@ render() {                        # replace every @@KEY@@ in one file
   printf '%s\n' "$c" >"$f"
 }
 
+# --------------------------------------------------------- notes while writing --
+# Every project gets \todo{...} (red) and \idea{...} (blue) for draft notes.
+add_note_macros() {               # $1 = a main.tex: insert before \begin{document}
+  local f=$1 block="" defined_by_us=0
+  [[ -f $f ]] && grep -q '^[[:space:]]*\\begin{document}' "$f" || return 0
+  grep -q 'create_latex: notes while writing' "$f" && return 0
+  has_macro() { grep -Eq "^[^%]*\\\\(newcommand|renewcommand|providecommand|def)\\*?\\{?\\\\$1([^a-zA-Z]|$)" "$f"; }
+  grep -Eq '^[^%]*\\usepackage(\[[^]]*\])?\{[^}]*xcolor' "$f" || block+=$'\\usepackage{xcolor}\n'
+  if ! has_macro todo; then
+    if grep -Eq '^[^%]*\\usepackage(\[[^]]*\])?\{[^}]*todonotes' "$f"; then
+      warn "$(basename "$f") loads todonotes, which has its own \\todo: kept that one"
+    else
+      block+=$'\\newcommand{\\todo}[1]{\\textcolor{red}{\\textbf{ToDo: #1}}}\n'; defined_by_us=1
+    fi
+  fi
+  has_macro idea || { block+=$'\\newcommand{\\idea}[1]{\\textcolor{blue}{\\textbf{#1}}}\n'; defined_by_us=1; }
+  (( defined_by_us )) || return 0
+  block=$'% ---- create_latex: notes while writing (remove before submission) ----------\n'"$block"
+  BLOCK=$block awk '!done && /^[[:space:]]*\\begin\{document\}/ { printf "%s\n", ENVIRON["BLOCK"]; done=1 } { print }' \
+    "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# ------------------------------------------------------------ project info --
+# .create_latex in the project folder remembers its template and profile, so
+# "create_latex --template ..." and "--profile ..." work inside the project.
+write_project_info() {            # dir template profile
+  printf '# create_latex project (used by: create_latex --template / --profile / --info)\ntemplate=%s\nprofile=%s\n' \
+    "$2" "$3" >"$1/.create_latex"
+}
+
+find_project_root() {             # from the current folder upwards
+  local d=$PWD
+  while :; do
+    if [[ -f $d/.create_latex ]] || [[ -f $d/main.tex && -f $d/build.sh && -f $d/.latexmkrc ]]; then
+      printf '%s\n' "$d"; return 0
+    fi
+    [[ $d == / || $d == "$HOME" ]] && return 1
+    d=$(dirname "$d")
+  done
+}
+
+read_project_info() {             # $1 = root -> P_TEMPLATE, P_PROFILE
+  local k v
+  P_TEMPLATE="" P_PROFILE=""
+  if [[ -f $1/.create_latex ]]; then
+    while IFS='=' read -r k v; do
+      case $k in template) P_TEMPLATE=$v ;; profile) P_PROFILE=$v ;; esac
+    done <"$1/.create_latex"
+  fi
+  # projects made before .create_latex existed: the skeletons name their template
+  [[ -n $P_TEMPLATE ]] || P_TEMPLATE=$(sed -n 's/^%[[:space:]]*Template:[[:space:]]*\([A-Za-z0-9_.-]*\).*/\1/p' "$1/main.tex" 2>/dev/null | head -n 1)
+  [[ -n $P_PROFILE ]] || P_PROFILE=$(detect_profile "$1")
+  return 0
+}
+
+detect_profile() {                # profile whose e-mail/affiliation appear in the project
+  local root=$1 p k v score best="" top=0
+  for p in "${PROFILE_NAMES[@]}"; do
+    score=0
+    for k in email affiliation student_number; do
+      v=${CONF[profile:$p|$k]:-}
+      [[ -n $v ]] || continue
+      grep -rqF --include='*.tex' --exclude-dir=build -- "$v" "$root" 2>/dev/null && score=$((score + 1))
+    done
+    (( score > top )) && { best=$p; top=$score; }
+  done
+  [[ -n $best ]] && printf '%s\n' "$best"
+  return 0
+}
+
+project_info() {
+  local root
+  root=$(find_project_root) || die "not inside a create_latex project"
+  parse_config
+  read_project_info "$root"
+  echo "project : $root"
+  echo "template: ${P_TEMPLATE:-unknown}"
+  echo "profile : ${P_PROFILE:-unknown}"
+}
+
+switch_template() {               # root new_template [profile]
+  local root=$1 tpl=${2,,} asked=${3,,} tdir f rel bak added=() name
+  tdir="$TEMPLATES_DIR/$tpl"
+  [[ $tpl != _* && -f "$tdir/main.tex" ]] || die "unknown template '$2'. Available: $(template_names | tr '\n' ' ')"
+  parse_config
+  read_project_info "$root"
+  read_conf "$tdir"
+  local miss; miss=$(missing_files)
+  use_profile "${asked:-$P_PROFILE}" "$PROFILE"
+  name=$(basename "$root")
+  VAL[title]=${name//[_-]/ }
+  VAL[project]=${name//_/\\_}
+
+  bak="main.tex.bak"
+  [[ -e "$root/$bak" ]] && bak="main.tex.$(date +%Y%m%d-%H%M%S).bak"
+  mv "$root/main.tex" "$root/$bak"
+  # the new template's files the project does not have yet (its main.tex included);
+  # your own files (chapters, figures, .bib, build.sh, ...) are never overwritten
+  while IFS= read -r -d '' f; do
+    rel=${f#"$tdir"/}
+    [[ $rel == template.conf || -e "$root/$rel" ]] && continue
+    mkdir -p "$root/$(dirname "$rel")"
+    cp "$f" "$root/$rel"
+    added+=("$rel")
+  done < <(find "$tdir" -type f -print0)
+
+  EMPTY_KEYS=()
+  for rel in "${added[@]}"; do [[ $rel == *.tex ]] && render "$root/$rel"; done
+  add_note_macros "$root/main.tex"
+  write_project_info "$root" "$tpl" "${VAL[profile]}"
+
+  ok "Template of $(basename "$root"): ${P_TEMPLATE:-unknown} -> $tpl   (profile: ${VAL[profile]})"
+  echo "  main.tex is the new template's; your old one is saved as $bak"
+  (( ${#added[@]} > 1 )) && printf '  also added: %s\n' "$(printf '%s ' "${added[@]}" | sed 's/main.tex //')"
+  echo "  kept as they were: your chapters, figures, .bib files, build.sh"
+  echo "  next: move your text from $bak into main.tex, then build_tex"
+  [[ -n $miss ]] && warn "LaTeX cannot find: $miss${HINT:+ ($HINT)}"
+  return 0
+}
+
+# Switching profile: 1) every line that is still exactly as the template wrote it
+# is re-rendered with the new profile (this also fills fields the old profile
+# left empty); 2) in the other lines, the old profile's values are replaced as
+# whole words (never in comments or in lines the template has as they are).
+# Only the placeholders the template uses, only in the template's .tex files;
+# everything is shown first.
+PERL_SWAP='
+  my ($mode, $linepairs, $tokpairs, $staticf, @files) = @ARGV;
+  sub readpairs { my %m; local $/ = "\0"; open my $fh, "<", $_[0] or return %m;
+    my @a = <$fh>; chomp @a; while (@a >= 2) { my $o = shift @a; my $n = shift @a; $m{$o} = $n } return %m }
+  my %line = readpairs($linepairs); my %tok = readpairs($tokpairs);
+  my %static; { local $/ = "\0"; if (open my $fh, "<", $staticf) { while (<$fh>) { chomp; $static{$_} = 1 } } }
+  my @keys = sort { length($b) <=> length($a) } keys %tok;
+  my $re = @keys ? qr/(?<![A-Za-z0-9])(@{[ join "|", map { quotemeta } @keys ]})(?![A-Za-z0-9])/ : undef;
+  my $n = 0;
+  for my $f (@files) {
+    open my $in, "<:raw", $f or next; my $text = do { local $/; <$in> }; close $in;
+    my @l = split /\n/, $text, -1; my $c = 0;
+    for my $i (0 .. $#l) {
+      my $new;
+      if (exists $line{$l[$i]}) { $new = $line{$l[$i]} }
+      elsif ($re && !$static{$l[$i]} && $l[$i] !~ /^\s*%/ && $l[$i] =~ $re) { ($new = $l[$i]) =~ s/$re/$tok{$1}/g }
+      next unless defined $new && $new ne $l[$i];
+      if ($mode eq "show") { (my $x = $l[$i]) =~ s/^\s+//; (my $y = $new) =~ s/^\s+//;
+        print "  $f:", $i + 1, "\n    - $x\n    + $y\n" }
+      $l[$i] = $new; $c++; $n++;
+    }
+    if ($mode eq "apply" && $c) {
+      open my $bk, ">:raw", "$f.bak" or die $!; print $bk $text; close $bk;
+      open my $out, ">:raw", $f or die $!; print $out join("\n", @l); close $out;
+    }
+  }
+  exit($n ? 0 : 3);'
+
+render_line() {                   # $1 = line with @@KEYS@@, $2 = name of a values array
+  local line=$1 tok key
+  local -n M=$2
+  while [[ $line =~ @@([A-Z0-9_]+)@@ ]]; do
+    tok=${BASH_REMATCH[0]}; key=${BASH_REMATCH[1],,}
+    line=${line//"$tok"/"${M[$key]:-}"}
+  done
+  printf '%s' "$line"
+}
+
+switch_profile() {                # root new_profile [from_profile]
+  local root=$1 new=${2,,} from=${3,,} old tdir k key f rel line o n name
+  parse_config
+  has_profile "$new" || die "no profile '$2' in $CONFIG_FILE (have: ${PROFILE_NAMES[*]:-none})"
+  read_project_info "$root"
+  old=${from:-$P_PROFILE}
+  [[ -n $old ]] || die "cannot tell which profile this project was made with; say it: create_latex --profile $new --from <old_profile>"
+  has_profile "$old" || die "no profile '$old' in $CONFIG_FILE"
+  if [[ $old == "$new" ]]; then
+    write_project_info "$root" "${P_TEMPLATE:-}" "$new"; ok "Already using profile '$new'"; return 0
+  fi
+
+  name=$(basename "$root")
+  declare -A OLDV=()
+  use_profile "$old" ""; for k in "${!VAL[@]}"; do OLDV[$k]=${VAL[$k]}; done
+  use_profile "$new" ""
+  OLDV[title]=${name//[_-]/ };  VAL[title]=${OLDV[title]}
+  OLDV[project]=${name//_/\\_}; VAL[project]=${OLDV[project]}
+
+  local linepairs tokpairs staticf files=() keys=()
+  linepairs=$(mktemp); tokpairs=$(mktemp); staticf=$(mktemp); TMP_DIRS+=("$linepairs" "$tokpairs" "$staticf")
+  tdir="$TEMPLATES_DIR/${P_TEMPLATE:-.none.}"
+  if [[ -n $P_TEMPLATE && -d $tdir ]]; then
+    while IFS= read -r -d '' f; do
+      rel=${f#"$tdir"/}
+      [[ -f "$root/$rel" ]] || continue
+      files+=("$rel")
+      while IFS= read -r line; do
+        o=$(render_line "$line" OLDV); n=$(render_line "$line" VAL)
+        [[ $o != "$n" ]] && printf '%s\0%s\0' "$o" "$n" >>"$linepairs"
+      done < <(grep -h '@@[A-Z0-9_]*@@' "$f")
+      grep -v '@@[A-Z0-9_]*@@' "$f" | tr '\n' '\0' >>"$staticf"
+    done < <(find "$tdir" -type f -name '*.tex' -print0)
+    mapfile -t keys < <(grep -rhoE '@@[A-Z0-9_]+@@' --include='*.tex' "$tdir" | tr -d '@' | tr 'A-Z' 'a-z' | sort -u)
+  else
+    files=(main.tex); keys=("${!OLDV[@]}")
+  fi
+  for key in "${keys[@]}"; do
+    case $key in title|project|year|profile) continue ;; esac
+    [[ -n ${OLDV[$key]:-} && ${OLDV[$key]} != "${VAL[$key]:-}" ]] || continue
+    printf '%s\0%s\0' "${OLDV[$key]}" "${VAL[$key]:-}" >>"$tokpairs"
+  done
+
+  echo "Profile of $name: $old -> $new"
+  if ! (cd "$root" && perl -e "$PERL_SWAP" show "$linepairs" "$tokpairs" "$staticf" "${files[@]}"); then
+    write_project_info "$root" "${P_TEMPLATE:-}" "$new"
+    echo "  nothing in the text to change"
+    return 0
+  fi
+  if [[ -t 0 ]]; then
+    read -r -p "Apply these changes? [Y/n] " a
+    [[ -z $a || $a == [yY]* ]] || { echo "Nothing changed."; return 0; }
+  fi
+  (cd "$root" && perl -e "$PERL_SWAP" apply "$linepairs" "$tokpairs" "$staticf" "${files[@]}") || true
+  write_project_info "$root" "${P_TEMPLATE:-}" "$new"
+  ok "Done (changed files were saved first as <file>.bak)"
+}
+
 # ------------------------------------------------------ source folder / zip --
 TMP_DIRS=()
 cleanup() { local d; for d in "${TMP_DIRS[@]}"; do rm -rf "$d"; done; }
@@ -303,6 +533,8 @@ create_project() {
   local f
   while IFS= read -r -d '' f; do render "$f"; done \
     < <(find "$name" -name '*.tex' -not -path "$name/build/*" -print0)
+  add_note_macros "$name/main.tex"
+  write_project_info "$name" "$tpl" "${VAL[profile]}"
   (( local_copy )) && [[ -n $BUNDLE ]] && copy_bundle_local "$BUNDLE" "$name"
   (( local_copy )) && [[ -z $BUNDLE ]] && echo "  (--local: '$tpl' needs nothing outside the project)"
 
@@ -320,7 +552,7 @@ create_project() {
     [[ -n $SOURCE ]] && warn "download: $SOURCE"
   fi
   echo
-  echo "Next:  cd $name && ./build.sh      (PDF -> $name/build/main.pdf)"
+  echo "Next:  cd $name && build_tex      (PDF -> $name/main.pdf)"
 }
 
 # ------------------------------------------------------------ install class --
@@ -419,6 +651,7 @@ add_template() {
     same_as_system "$f" && { echo "  - dropping ${f#"$dest"/} (identical to TeX Live)"; rm -f "$f"; }
   done < <(find "$dest" -maxdepth 1 -type f \( -name '*.cls' -o -name '*.sty' -o -name '*.bst' \) -print0)
   [[ $main == main.tex ]] || mv "$dest/$main" "$dest/main.tex"
+  add_note_macros "$dest/main.tex"
 
   printf 'DESCRIPTION="%s"\nREQUIRES=""\nHINT=""\nBUNDLE=""\nSOURCE=""\n' \
          "Custom template (from ${2##*/})" >"$dest/template.conf"
@@ -448,19 +681,38 @@ case "${1:-}" in
                        add_template "$2" "$3" "${4:-}"; exit 0 ;;
   --remove-template)   (( $# == 2 )) || die "usage: create_latex --remove-template <name>"
                        remove_template "$2"; exit 0 ;;
+  --info)              project_info; exit 0 ;;
 esac
 
-local_copy=0 profile="" pos=()
+local_copy=0 profile="" new_template="" from="" pos=()
 while (( $# )); do
   case $1 in
     -p|--profile)  (( $# >= 2 )) || die "$1 needs a profile name (see create_latex --profiles)"
                    profile=$2; shift 2 ;;
     --profile=*)   profile=${1#*=}; shift ;;
+    -t|--template) (( $# >= 2 )) || die "$1 needs a template name (see create_latex --list)"
+                   new_template=$2; shift 2 ;;
+    --template=*)  new_template=${1#*=}; shift ;;
+    --from)        (( $# >= 2 )) || die "--from needs the old profile name"
+                   from=$2; shift 2 ;;
     --local)       local_copy=1; shift ;;
     --)            shift; pos+=("$@"); break ;;
     -*)            die "unknown option '$1' (see create_latex --help)" ;;
     *)             pos+=("$1"); shift ;;
   esac
 done
+
+# inside a project: create_latex --template <t> and/or --profile <p>
+if (( ${#pos[@]} == 0 )) && [[ -n $new_template || -n $profile ]]; then
+  root=$(find_project_root) ||
+    die "not inside a create_latex project (cd into the project folder first)"
+  if [[ -n $new_template ]]; then
+    switch_template "$root" "$new_template" "$profile"
+  else
+    switch_profile "$root" "$profile" "$from"
+  fi
+  exit 0
+fi
+[[ -z $new_template ]] || die "--template switches the template of the project you are in; to create one: create_latex <project_name> <template>"
 (( ${#pos[@]} == 2 )) || { usage; exit 1; }
 create_project "$local_copy" "$profile" "${pos[0]}" "${pos[1]}"

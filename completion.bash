@@ -20,13 +20,17 @@ _create_latex() {
       return ;;
   esac
 
-  if [[ $prev == -p || $prev == --profile ]]; then
+  if [[ $prev == -p || $prev == --profile || $prev == --from ]]; then
     COMPREPLY=($(compgen -W "$(_create_latex_profiles)" -- "$cur"))
+    return
+  fi
+  if [[ $prev == -t || $prev == --template ]]; then
+    COMPREPLY=($(compgen -W "$templates" -- "$cur"))
     return
   fi
 
   if [[ $cur == -* ]]; then
-    COMPREPLY=($(compgen -W "--profile --local --list --profiles --install-class --add-template --remove-template --help --version" -- "$cur"))
+    COMPREPLY=($(compgen -W "--profile --template --info --from --local --list --profiles --install-class --add-template --remove-template --help --version" -- "$cur"))
     return
   fi
 
@@ -34,7 +38,7 @@ _create_latex() {
   local pos=0 i w
   for (( i = 1; i < COMP_CWORD; i++ )); do
     w=${COMP_WORDS[i]}
-    if [[ $w == -p || $w == --profile ]]; then (( i++ )); continue; fi
+    if [[ $w == -p || $w == --profile || $w == -t || $w == --template || $w == --from ]]; then (( i++ )); continue; fi
     [[ $w == -* ]] || pos=$((pos + 1))
   done
   (( pos == 1 )) && COMPREPLY=($(compgen -W "$templates" -- "$cur"))

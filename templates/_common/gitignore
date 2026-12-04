@@ -5,3 +5,4 @@ build/
 *.log
 *.fls
 *.fdb_latexmk
+*.bak

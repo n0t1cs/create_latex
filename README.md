@@ -19,12 +19,15 @@ Every project gets the same layout:
 ├── build/            work files (aux, log, bbl, build/main.pdf)
 ├── build.sh          ./build.sh | ./build.sh watch | ./build.sh open | ./build.sh clean
 ├── .latexmkrc        build/ as output dir, glossaries, \include{} subfolders
+├── .create_latex    the project's template and profile (for --template/--profile)
 ├── .gitignore
 └── .vscode/settings.json   LaTeX Workshop writes to build/ too
 ```
 
 `build.sh` uses `latexmk` (BibTeX or Biber, glossaries, reruns) and falls back to
-plain `pdflatex` passes when `latexmk` is missing. After every successful build,
+plain `pdflatex` passes when `latexmk` is missing. A draft with
+`\bibliography{...}` but no `\cite` yet still builds (BibTeX would otherwise
+stop it). After every successful build,
 including in `./build.sh watch`, it copies `build/main.pdf` to `main.pdf` in the
 project folder; a failed build leaves the last good `main.pdf` in place. On
 failure it prints the first LaTeX errors, and it tells you when a `.bib` or
@@ -73,9 +76,52 @@ create_latex --profiles                              # your author profiles
 create_latex --add-template <name> <folder|zip> [main.tex]
 create_latex --install-class <name> <folder|zip|file>
 create_latex --remove-template <name>
+
+# inside a project (from any of its folders)
+create_latex --template <name>                       # switch the project to another template
+create_latex --profile <name>                        # switch the author profile
+create_latex --info                                  # template and profile of this project
 ```
 
 Tab completion works for options, template names and profile names.
+
+### Inside a project: switch template or profile
+
+Every project remembers its template and profile in a small `.create_latex`
+file, so from any folder of the project you can change your mind later:
+
+```bash
+create_latex --template mdpi          # same project, now an MDPI paper
+create_latex --profile university     # same project, now under your student affiliation
+create_latex --template ieee_conf --profile university   # both at once
+create_latex --info                   # what this project uses now
+```
+
+- `--template` replaces `main.tex` with the new template's (filled with your
+  profile) and keeps the old one as `main.tex.bak`. It adds the new template's
+  other files the project does not have yet and never touches your own files
+  (chapters, figures, `.bib`, `build.sh`). Then move your text across.
+- `--profile` updates the author block in place: the lines still as the
+  template wrote them are filled in again with the new profile (also fields the
+  old one left empty), and the old affiliation/e-mail/... are replaced in lines
+  you edited. Comments and your own text are not touched. It shows every change
+  and asks before applying; changed files are saved first as `<file>.bak`.
+- Projects created before this existed work too: the template and profile are
+  recognised from `main.tex`. If the profile cannot be recognised:
+  `create_latex --profile <new> --from <old>`.
+
+### Notes while writing: `\todo{}` and `\idea{}`
+
+Every project, whatever its template, has two draft-note commands:
+
+```latex
+\todo{find the source of this claim}   % red, bold:  ToDo: find the source of this claim
+\idea{maybe compare with the 2019 survey} % blue, bold
+```
+
+They are defined just before `\begin{document}` in `main.tex` (also in templates
+you add later), in a block marked "remove before submission". If a template
+already defines them, or loads `todonotes`, its own version is kept.
 
 ### Building: `build_tex`
 
