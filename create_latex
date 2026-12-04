@@ -5,6 +5,7 @@
 #
 #  create_latex [-p <profile>] [--local] <project_name> <template>
 #  create_latex --template <t> | --profile <p> | --info     (inside a project)
+#  create_latex --export overleaf                           (inside a project)
 #  create_latex --list | --profiles
 #  create_latex --install-class <name> <folder|zip|file>
 #  create_latex --add-template <name> <folder|zip> [main.tex]
@@ -13,7 +14,7 @@
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: keep '&' literal
 
-VERSION="1.3.0"
+VERSION="1.4.0"
 DATA_DIR="${CREATE_LATEX_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/create_latex}"
 TEMPLATES_DIR="$DATA_DIR/templates"
 CONFIG_FILE="${CREATE_LATEX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/create_latex/config}"
@@ -36,11 +37,15 @@ Usage:
                            (for submission / Overleaf)
 
   Inside a project (any of its folders):
-  create_latex --template <name>       switch the project to another template:
-                                       new main.tex (old one kept as main.tex.bak)
+  create_latex --template <name>       switch the project to another template and carry
+                                       your text, title, abstract, .bib and macros over
+                                       (old main.tex kept as main.tex.bak)
   create_latex --profile <name>        switch the author profile: replaces the old
                                        profile's affiliation/e-mail/... in the text
   create_latex --info                  template and profile of this project
+  create_latex --export overleaf       <project>-overleaf.zip for Overleaf: your sources
+                                       plus the class/style/.bst/font files from your
+                                       texmf, checked to build on their own
 
   create_latex --list                  templates, and anything LaTeX is missing
   create_latex --profiles              author profiles in your config
@@ -326,13 +331,29 @@ switch_template() {               # root new_template [profile]
   EMPTY_KEYS=()
   for rel in "${added[@]}"; do [[ $rel == *.tex ]] && render "$root/$rel"; done
   add_note_macros "$root/main.tex"
-  write_project_info "$root" "$tpl" "${VAL[profile]}"
 
   ok "Template of $(basename "$root"): ${P_TEMPLATE:-unknown} -> $tpl   (profile: ${VAL[profile]})"
-  echo "  main.tex is the new template's; your old one is saved as $bak"
+  # carry your text (title, abstract, sections, bibliography, your macros) across
+  local mig="$DATA_DIR/migrate_main.py" oldtpl="" migrated=0
+  [[ -n $P_TEMPLATE && -f "$TEMPLATES_DIR/$P_TEMPLATE/main.tex" ]] && oldtpl="$TEMPLATES_DIR/$P_TEMPLATE/main.tex"
+  if [[ -f $mig ]] && command -v python3 >/dev/null; then
+    python3 "$mig" "$root/$bak" "$root/main.tex" "$root" "$oldtpl" && migrated=1
+  else
+    warn "python3 or migrate_main.py not found: text not carried over (run install.sh)"
+  fi
+  write_project_info "$root" "$tpl" "${VAL[profile]}"
+  # build files of the old template (aux, bbl, ...) would only confuse the next build
+  [[ -d "$root/build" ]] && find "$root/build" -mindepth 1 -delete
+
+  if (( migrated )); then
+    echo "  front matter and author block: the new template's, filled from profile ${VAL[profile]}"
+    echo "  previous main.tex saved as $bak"
+  else
+    echo "  main.tex is the new template's; your old one is saved as $bak"
+    echo "  next: move your text from $bak into main.tex"
+  fi
   (( ${#added[@]} > 1 )) && printf '  also added: %s\n' "$(printf '%s ' "${added[@]}" | sed 's/main.tex //')"
-  echo "  kept as they were: your chapters, figures, .bib files, build.sh"
-  echo "  next: move your text from $bak into main.tex, then build_tex"
+  echo "  your chapters, figures, .bib files and build.sh are untouched; next: build_tex"
   [[ -n $miss ]] && warn "LaTeX cannot find: $miss${HINT:+ ($HINT)}"
   return 0
 }
@@ -667,6 +688,212 @@ remove_template() {
   ok "Removed template '$name'"
 }
 
+# ------------------------------------------------------------------- export --
+# create_latex --export overleaf: one zip to upload to Overleaf (New Project >
+# Upload Project) with your sources and every class/style/.bst/font file the
+# build takes from your own texmf trees. TeX Live itself is already on Overleaf.
+texmf_dest() {                    # texmf-relative path -> its place in the export
+  local rel=$1 parts
+  IFS=/ read -ra parts <<<"$rel"
+  # tex/latex/<bundle>/X and bibtex/bst/<bundle>/X go where the publisher's own
+  # template has them (MDPI: Definitions/mdpi.cls); fonts go next to main.tex
+  if [[ ${parts[0]} == tex || ${parts[0]} == bibtex ]] && (( ${#parts[@]} >= 4 )); then
+    (IFS=/; printf '%s\n' "${parts[*]:3}")
+  else
+    printf '%s\n' "${rel##*/}"
+  fi
+}
+
+EXPORT_TMP=""
+export_take() {                   # an absolute path LaTeX/BibTeX read (export_project's locals)
+  local p=$1 base rel dest s
+  [[ -n ${seen[$p]:-} ]] && return 0
+  seen[$p]=1
+  [[ -f $p ]] || return 0
+  [[ $p == "$root"/* ]] && return 0                  # your own file: already in the zip
+  for base in "$T" "$L"; do
+    [[ -n $base && $p == "$base"/* ]] || continue
+    rel=${p#"$base"/}
+    dest=$(texmf_dest "$rel")
+    if [[ -e "$stage/$dest" ]]; then
+      cmp -s "$p" "$stage/$dest" && return 0
+      dest="texmf/$rel"                              # name clash: keep the texmf layout
+    fi
+    mkdir -p "$stage/$(dirname "$dest")"
+    cp "$p" "$stage/$dest"
+    from_texmf=$((from_texmf + 1))
+    [[ $dest == */* ]] && subdirs+=("${dest%%/*}")
+    return 0
+  done
+  for s in "${sysdirs[@]}"; do
+    [[ $p == "$s"/* ]] && return 0                   # TeX Live / system: Overleaf has it
+  done
+  [[ $p == /dev/* || $p == /proc/* ]] || outside+=("$p")
+}
+
+export_project() {
+  local target=${1,,} root name main engine stage zip T L f d line pwd pages
+  local from_texmf=0 own=0 uses_bibtex=0 uses_glossaries=0 rc_why=()
+  local -a sysdirs=() subdirs=() outside=()
+  local -A seen=()
+  [[ $target == overleaf ]] || die "unknown export target '$1' (available: overleaf)"
+  root=$(find_project_root) || die "not inside a create_latex project (cd into the project folder first)"
+  command -v python3 >/dev/null || die "python3 is needed to write the zip"
+  name=$(basename "$root")
+  main=$(sed -n 's/^MAIN="\([^"]*\)".*/\1/p' "$root/build.sh" 2>/dev/null | head -n 1); main=${main:-main}
+  engine=$(sed -n 's/^ENGINE="\([^"]*\)".*/\1/p' "$root/build.sh" 2>/dev/null | head -n 1); engine=${engine:-pdflatex}
+
+  # 1. a build: build/<main>.fls then lists every file LaTeX read
+  echo "Building $name ..."
+  bash "$root/build.sh" || die "the project does not build here, so it would not build on Overleaf either: fix it first"
+  [[ -f $root/build/$main.fls ]] || die "build/$main.fls not found (the export needs latexmk: sudo apt install latexmk)"
+
+  EXPORT_TMP=$(mktemp -d)
+  trap '[[ -n $EXPORT_TMP ]] && rm -rf "$EXPORT_TMP"' EXIT
+  stage="$EXPORT_TMP/zip"; mkdir -p "$stage"
+
+  # 2. your sources: everything except build output, backups and the tool's own files
+  while IFS= read -r -d '' f; do
+    f=${f#./}
+    mkdir -p "$stage/$(dirname "$f")"
+    cp -p "$root/$f" "$stage/$f"
+    own=$((own + 1))
+  done < <(cd "$root" && find . -mindepth 1 \( -path ./build -o -name '.*' -o -name node_modules -o -name __pycache__ \) -prune \
+             -o -type f ! -path "./$main.pdf" ! -path "./$main.bbl" ! -name build.sh ! -name '*.bak' ! -name '*.zip' \
+                ! -name '*.synctex.gz' ! -name '*.aux' ! -name '*.log' ! -name '*.fls' ! -name '*.fdb_latexmk' ! -name '*.blg' \
+                -print0)
+
+  # 3. what the build read from outside the project and outside TeX Live
+  T=$(realpath -m "$(texmfhome)")
+  L=$(kpsewhich -var-value TEXMFLOCAL 2>/dev/null || true); [[ -n $L ]] && L=$(realpath -m "$L")
+  while IFS= read -r d; do
+    [[ -n $d ]] && sysdirs+=("$(realpath -m "$d")")
+  done < <( { kpsewhich -expand-path '$TEXMF' | tr ':' '\n'
+              for f in TEXMFDIST TEXMFMAIN TEXMFSYSVAR TEXMFSYSCONFIG TEXMFVAR TEXMFCONFIG; do kpsewhich -var-value "$f"; done
+              printf '%s\n' /usr/share/texlive /usr/share/texmf /etc/texmf /var/lib/texmf /usr/share/fonts /etc/fonts /var/cache/fontconfig
+            } 2>/dev/null )
+  pwd=$root
+  while IFS= read -r line; do
+    case $line in
+      PWD\ *)   pwd=${line#PWD } ;;
+      INPUT\ *) f=${line#INPUT }; [[ $f == /* ]] || f="$pwd/$f"; export_take "$(realpath -m "$f")" ;;
+    esac
+  done <"$root/build/$main.fls"
+  # BibTeX/Biber read the .bst and .bib files themselves (they are not in the .fls)
+  if [[ -f $root/build/$main.aux ]]; then
+    grep -q '\\bibdata' "$root/build/$main.aux" && uses_bibtex=1
+    while IFS= read -r f; do
+      [[ -f "$root/$f.bst" ]] || { d=$(kpsewhich "$f.bst" 2>/dev/null) && export_take "$(realpath -m "$d")"; } || true
+    done < <(sed -n 's/^\\bibstyle{\([^}]*\)}.*/\1/p' "$root/build/$main.aux")
+    while IFS= read -r f; do
+      f=${f%.bib}
+      [[ -f "$root/$f.bib" ]] || { d=$(kpsewhich "$f.bib" 2>/dev/null) && export_take "$(realpath -m "$d")"; } || true
+    done < <(sed -n 's/^\\bibdata{\([^}]*\)}.*/\1/p' "$root/build/$main.aux" | tr ',' '\n')
+  fi
+  if [[ -f $root/build/$main.bcf ]]; then
+    while IFS= read -r f; do
+      [[ -f "$root/$f" ]] || { d=$(kpsewhich "$f" 2>/dev/null) && export_take "$(realpath -m "$d")"; } || true
+    done < <(sed -n 's/.*<bcf:datasource[^>]*>\([^<]*\)<\/bcf:datasource>.*/\1/p' "$root/build/$main.bcf")
+  fi
+
+  # 4. latexmkrc: Overleaf reads it before compiling
+  for f in glo acn slo syg; do [[ -f $root/build/$main.$f ]] && uses_glossaries=1; done
+  if (( ${#subdirs[@]} || uses_bibtex || uses_glossaries )); then
+    [[ -f $stage/latexmkrc ]] && warn "your latexmkrc is kept; the Overleaf settings are added at its end"
+    {
+      printf '\n# ---- written by create_latex --export overleaf ----\n'
+      if (( ${#subdirs[@]} )); then
+        printf "# class, style and .bst files kept in subfolders, as in the publisher's own template\n"
+        printf 'use Cwd;\nmy $here = getcwd();\n'
+        printf 'for my $v (qw(TEXINPUTS BSTINPUTS BIBINPUTS)) {\n'
+        printf '    $ENV{$v} = join("", map { "$here/$_//:" } qw(%s)) . ($ENV{$v} // "");\n' \
+          "$(printf '%s\n' "${subdirs[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+        printf '}\n'
+      fi
+      if (( uses_bibtex )); then
+        cat <<'RC'
+# BibTeX that copes with accented names (e.g. Łukasz) when a style abbreviates
+# them; a \cite key missing from the .bib stays a warning, as with bibtex
+if (system('command -v bibtexu >/dev/null 2>&1') == 0) {
+    $bibtex = 'internal run_bibtexu %O %S';
+}
+sub run_bibtexu {
+    my @args = grep { $_ ne '-terse' } @_;
+    my $ret = system('bibtexu', @args);
+    return ($ret >> 8) <= 1 ? 0 : $ret;
+}
+RC
+      fi
+      if (( uses_glossaries )); then
+        cat <<'RC'
+# glossaries / acronyms / symbol lists -> makeglossaries
+add_cus_dep('glo', 'gls', 0, 'run_makeglossaries');
+add_cus_dep('acn', 'acr', 0, 'run_makeglossaries');
+add_cus_dep('slo', 'sls', 0, 'run_makeglossaries');
+add_cus_dep('syg', 'syi', 0, 'run_makeglossaries');
+sub run_makeglossaries {
+    my ($base_name, $path) = fileparse($_[0]);
+    my @args = ('-d', $path, $base_name);
+    unshift @args, '-q' if $silent;
+    return system('makeglossaries', @args);
+}
+push @generated_exts, qw(glo gls glg acn acr alg slo sls slg syg syi ist xdy);
+RC
+      fi
+    } >>"$stage/latexmkrc"
+    (( ${#subdirs[@]} )) && rc_why+=("class subfolders")
+    (( uses_bibtex )) && rc_why+=("bibtexu for accented names")
+    (( uses_glossaries )) && rc_why+=("makeglossaries")
+  fi
+
+  # 5. the zip
+  zip="$root/$name-overleaf.zip"
+  python3 - "$stage" "$zip" <<'PY'
+import os, sys, zipfile
+src, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(out + ".part", "w", zipfile.ZIP_DEFLATED) as z:
+    for d, dirs, files in os.walk(src):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            z.write(p, os.path.relpath(p, src))
+os.replace(out + ".part", out)
+PY
+  ok "Exported for Overleaf: $(basename "$zip")"
+  echo "  $own file(s) of yours + $from_texmf from your texmf (classes, styles, .bst, logos, fonts)"
+  (( ${#rc_why[@]} )) && echo "  + latexmkrc, which Overleaf reads: $(IFS=,; printf '%s' "${rc_why[*]}" | sed 's/,/, /g')"
+
+  # 6. proof: the zip's content builds on its own, without your ~/texmf
+  echo "  checking that it builds on its own (without your ~/texmf) ..."
+  local lmk=-pdf
+  case $engine in xelatex) lmk=-xelatex ;; lualatex) lmk=-lualatex ;; esac
+  mkdir -p "$EXPORT_TMP/no-texmf"
+  if (cd "$stage" && TEXMFHOME="$EXPORT_TMP/no-texmf" latexmk "$lmk" -interaction=nonstopmode -halt-on-error \
+        -outdir=output "$main.tex" >"$EXPORT_TMP/check.txt" 2>&1); then
+    pages=$(grep -o 'Output written on [^(]*([0-9]* page' "$stage/output/$main.log" 2>/dev/null | grep -o '[0-9]*' | tail -n 1)
+    ok "  checked: it builds without your ~/texmf (${pages:-?} page$([[ ${pages:-} == 1 ]] || echo s))"
+    rm -rf "$stage/output"
+  else
+    warn "the exported files did not build on their own; first error:"
+    { grep -m 3 -E '^!|:[0-9]+: ' "$stage/output/$main.log" 2>/dev/null ||
+      grep -m 3 -E "^I couldn't open|^I found no|^ERROR|---line [0-9]+ of file" "$stage/output/$main.blg" 2>/dev/null ||
+      grep -m 3 -E 'ERROR|error' "$stage/output/$main.blg" 2>/dev/null ||
+      tail -n 5 "$EXPORT_TMP/check.txt"; } | sed 's/^/    /'
+    [[ -d $stage/output ]] && rm -rf "$stage/output"
+  fi
+
+  for f in "${outside[@]}"; do
+    warn "not in the zip (outside the project, not in TeX Live): $f"
+  done
+  echo "  on Overleaf: New Project > Upload Project > $(basename "$zip")"
+  case $engine in
+    xelatex)  echo "  then Menu > Compiler > XeLaTeX" ;;
+    lualatex) echo "  then Menu > Compiler > LuaLaTeX" ;;
+  esac
+  [[ $main == main ]] || echo "  then Menu > Main document > $main.tex"
+  return 0
+}
+
 # --------------------------------------------------------------------- main --
 command -v kpsewhich >/dev/null || die "LaTeX not found (sudo apt install texlive-latex-extra)"
 
@@ -682,6 +909,9 @@ case "${1:-}" in
   --remove-template)   (( $# == 2 )) || die "usage: create_latex --remove-template <name>"
                        remove_template "$2"; exit 0 ;;
   --info)              project_info; exit 0 ;;
+  --export)            (( $# == 2 )) || die "usage: create_latex --export overleaf   (inside a project)"
+                       export_project "$2"; exit 0 ;;
+  --export=*)          export_project "${1#*=}"; exit 0 ;;
 esac
 
 local_copy=0 profile="" new_template="" from="" pos=()

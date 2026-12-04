@@ -27,7 +27,9 @@ Every project gets the same layout:
 `build.sh` uses `latexmk` (BibTeX or Biber, glossaries, reruns) and falls back to
 plain `pdflatex` passes when `latexmk` is missing. A draft with
 `\bibliography{...}` but no `\cite` yet still builds (BibTeX would otherwise
-stop it). After every successful build,
+stop it). When `bibtexu` is installed (it comes with TeX Live) it replaces
+`bibtex`, so names with accents such as "Łukasz Zamęcki" survive abbreviation
+by styles like IEEEtran; a `\cite` key missing from the `.bib` stays a warning. After every successful build,
 including in `./build.sh watch`, it copies `build/main.pdf` to `main.pdf` in the
 project folder; a failed build leaves the last good `main.pdf` in place. On
 failure it prints the first LaTeX errors, and it tells you when a `.bib` or
@@ -97,10 +99,29 @@ create_latex --template ieee_conf --profile university   # both at once
 create_latex --info                   # what this project uses now
 ```
 
-- `--template` replaces `main.tex` with the new template's (filled with your
-  profile) and keeps the old one as `main.tex.bak`. It adds the new template's
-  other files the project does not have yet and never touches your own files
-  (chapters, figures, `.bib`, `build.sh`). Then move your text across.
+- `--template` rebuilds `main.tex` from the new template and **carries your
+  text over**: everything from your first `\section`/`\chapter` to the
+  bibliography, the appendix, title, abstract, keywords, your `.bib` files and
+  your own preamble lines (packages, `\newcommand`s, ...). The front matter and
+  author block become the new template's, filled from your profile. Along the
+  way it adapts what the new class needs:
+  - chapters become sections in a class without `\chapter` (IEEE, MDPI,
+    article), and sections become chapters in a template organised in chapters
+    (report, thesis), so a round trip gives back the same structure;
+  - `\citep`/`\citet` become `\cite` for numeric IEEE styles, or
+    `\parencite`/`\textcite` when the new template uses biblatex;
+  - packages your text uses (`\cref`, `\si`, `booktabs`, ...) are added when
+    the new template lacks them, plus `fontenc` (T1) when the text or the `.bib`
+    has accented letters; packages the new class may load itself are loaded
+    only if it did not, so options never clash;
+  - slides go to slides (`beamer` to `isep_inesctec`, with the References
+    frame); slides and documents are not converted into each other.
+
+  It prints what it carried over and what to check by hand (co-authors, an
+  abstract the new template keeps in a `front/` file). Your old file is kept as
+  `main.tex.bak`, and the new template's other files are added only where the
+  project does not have them yet: your chapters, figures, `.bib` and `build.sh`
+  are never overwritten. Converting this needs `python3`.
 - `--profile` updates the author block in place: the lines still as the
   template wrote them are filled in again with the new profile (also fields the
   old one left empty), and the old affiliation/e-mail/... are replaced in lines
@@ -109,6 +130,29 @@ create_latex --info                   # what this project uses now
 - Projects created before this existed work too: the template and profile are
   recognised from `main.tex`. If the profile cannot be recognised:
   `create_latex --profile <new> --from <old>`.
+
+### Export to Overleaf
+
+```bash
+create_latex --export overleaf        # inside the project -> <project>-overleaf.zip
+```
+
+On Overleaf: **New Project > Upload Project** and choose the zip. It holds your
+sources (`main.tex`, `.bib`, chapters, figures) and every file the build takes
+from your own `~/texmf` that Overleaf does not have: classes, styles, `.bst`
+files, logos and fonts. They are placed as the publisher's own Overleaf template
+places them (MDPI keeps its `Definitions/` folder, IEEE Access its fonts next to
+`main.tex`). The list comes from the build itself (`build/main.fls` and the
+BibTeX/Biber files), so nothing unused is added and nothing used is missed.
+
+A `latexmkrc` is added when needed (Overleaf reads it): class subfolders on the
+search path, `bibtexu` for accented names in the `.bib`, and `makeglossaries`.
+Before writing the zip the project is built, and afterwards the zip's content is
+built again with your `~/texmf` hidden, so a zip that would fail on Overleaf is
+reported here. Files read from outside the project (an absolute `\input` path,
+say) are listed, because Overleaf cannot see them. Build output, backups and
+the tool's own files (`build/`, `*.bak`, `build.sh`, `.create_latex`) stay out.
+For XeLaTeX/LuaLaTeX projects it reminds you to set Overleaf's compiler.
 
 ### Notes while writing: `\todo{}` and `\idea{}`
 

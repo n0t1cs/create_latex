@@ -12,6 +12,9 @@ _create_latex() {
   templates=$(ls "$tdir" 2>/dev/null | grep -v '^_')
 
   case $first in
+    --export)
+      (( COMP_CWORD == 2 )) && COMPREPLY=($(compgen -W "overleaf" -- "$cur"))
+      return ;;
     --install-class|--add-template)
       (( COMP_CWORD >= 3 )) && COMPREPLY=($(compgen -f -- "$cur"))
       return ;;
@@ -30,7 +33,7 @@ _create_latex() {
   fi
 
   if [[ $cur == -* ]]; then
-    COMPREPLY=($(compgen -W "--profile --template --info --from --local --list --profiles --install-class --add-template --remove-template --help --version" -- "$cur"))
+    COMPREPLY=($(compgen -W "--profile --template --info --export --from --local --list --profiles --install-class --add-template --remove-template --help --version" -- "$cur"))
     return
   fi
 

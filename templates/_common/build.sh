@@ -69,7 +69,7 @@ publish() {            # copy the PDF to the project folder (atomic, so open vie
 
 summary() {
   local log="$OUT/$MAIN.log" w b
-  w=$(grep -cE 'LaTeX Warning: (Citation|Reference).*undefined' "$log" 2>/dev/null || true)
+  w=$(grep -cE '(LaTeX|Package [A-Za-z]+) Warning: (Citation|Reference) .*undefined' "$log" 2>/dev/null || true)
   b=$(bib_problems)
   echo -e "\033[32mOK\033[0m -> $FINAL ($(pdfinfo "$FINAL" 2>/dev/null | awk '/^Pages/{print $2" pages"}'))"
   if [[ -n $b ]]; then
@@ -92,9 +92,13 @@ reset_empty_bibliography() {
 build_latexmk() {      # rules for glossaries live in .latexmkrc
   local force=()
   reset_empty_bibliography
-  # the last build had bibliography errors: rebuild everything, so a .bib/.bst
-  # that has since been added or installed is picked up
-  [[ -n $(bib_problems) ]] && force=(-g)
+  # the last build had bibliography errors: start again from LaTeX, so a .bib/.bst
+  # that has since been added, installed or renamed in main.tex is picked up
+  # (otherwise latexmk reruns BibTeX on the old .aux first and stops there)
+  if [[ -n $(bib_problems) ]]; then
+    force=(-g)
+    rm -f "$OUT/$MAIN".{aux,bbl,blg,bcf,run.xml,fdb_latexmk}
+  fi
   latexmk "$LMK_ENGINE" "${LATEX_OPTS[@]}" "${force[@]}" -outdir="$OUT" -silent "$MAIN.tex" >/dev/null 2>&1 && return 0
   # A draft with \bibliography{} but no \cite yet: BibTeX stops with "I found no
   # \citation commands". That is not an error, so finish the build without BibTeX.
@@ -115,7 +119,8 @@ build_manual() {       # used only when latexmk is not installed
   if [[ -f "$OUT/$MAIN.bcf" ]]; then
     biber --input-directory="$OUT" --output-directory="$OUT" "$MAIN" >/dev/null 2>&1 || true
   elif grep -q '\\bibdata' "$OUT/$MAIN.aux"; then
-    bibtex "$OUT/$MAIN" >/dev/null 2>&1 || true
+    if command -v bibtexu >/dev/null; then bibtexu "$OUT/$MAIN" >/dev/null 2>&1 || true
+    else bibtex "$OUT/$MAIN" >/dev/null 2>&1 || true; fi
   fi
   if compgen -G "$OUT/$MAIN.glo" >/dev/null || compgen -G "$OUT/$MAIN.acn" >/dev/null; then
     makeglossaries -q -d "$OUT" "$MAIN" >/dev/null 2>&1 || true

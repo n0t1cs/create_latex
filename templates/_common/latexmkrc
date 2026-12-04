@@ -1,6 +1,19 @@
 # .latexmkrc — read by latexmk (build.sh and VS Code LaTeX Workshop)
 $out_dir = 'build';
 
+# .bib files are usually UTF-8 (Zotero, Mendeley): bibtexu handles accented
+# names correctly (classic bibtex abbreviates "Łukasz" into a broken byte)
+# (bibtexu exits with 1 on mere warnings, e.g. a \cite key missing from the .bib;
+#  classic bibtex does not count those as failures, so neither do we)
+if (system('command -v bibtexu >/dev/null 2>&1') == 0) {
+    $bibtex = 'internal run_bibtexu %O %S';
+}
+sub run_bibtexu {
+    my @args = grep { $_ ne '-terse' } @_;          # latexmk -silent adds -terse
+    my $ret = system('bibtexu', @args);
+    return ($ret >> 8) <= 1 ? 0 : $ret;
+}
+
 # \include{chapters/x} writes build/chapters/x.aux: mirror the folder tree into build/
 use File::Find ();
 use File::Path ();

@@ -20,7 +20,7 @@ step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
 step "1/5  Checking LaTeX tools"
 missing=()
-for t in pdflatex bibtex biber kpsewhich latexmk makeglossaries epstopdf unzip; do
+for t in pdflatex bibtex biber kpsewhich latexmk makeglossaries epstopdf unzip python3 perl; do
   if command -v "$t" >/dev/null; then printf '  ok       %s\n' "$t"
   else printf '  MISSING  %s\n' "$t"; missing+=("$t"); fi
 done
@@ -36,6 +36,8 @@ step "2/5  Commands -> $BIN_DIR/create_latex, $BIN_DIR/build_tex"
 mkdir -p "$BIN_DIR"
 install -m 755 "$HERE/create_latex" "$BIN_DIR/create_latex"
 install -m 755 "$HERE/build_tex"    "$BIN_DIR/build_tex"
+mkdir -p "$DATA_DIR"
+install -m 644 "$HERE/migrate_main.py" "$DATA_DIR/migrate_main.py"   # used by --template
 
 step "3/5  Built-in templates -> $DATA_DIR/templates"
 mkdir -p "$DATA_DIR/templates"
