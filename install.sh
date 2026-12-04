@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  install.sh — installs (or updates) the create_latex command for this user
+#  Copyright (c) 2026 Gabriel André Araújo, https://github.com/n0t1cs/create_latex (MIT License, see LICENSE)
 #
 #    ./install.sh        (or: bash install.sh)
 #

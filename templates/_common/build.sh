@@ -2,6 +2,7 @@
 # =============================================================================
 #  build.sh — compile this LaTeX project. Work files go to ./build; after every
 #  successful build the PDF is copied next to main.tex (./main.pdf)
+#  Made by create_latex, https://github.com/n0t1cs/create_latex (free to use in your project)
 #
 #    ./build.sh          compile (LaTeX + BibTeX/Biber + glossaries, as needed)
 #    ./build.sh watch    recompile automatically every time you save

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """migrate_main.py — part of create_latex.
+Copyright (c) 2026 Gabriel André Araújo, https://github.com/n0t1cs/create_latex (MIT License, see LICENSE)
 
 Carries the text of a project's previous main.tex into the main.tex of the
 template it is switching to. The new template keeps its own preamble, front

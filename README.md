@@ -397,5 +397,23 @@ rm -rf ~/.local/bin/create_latex ~/.local/bin/build_tex ~/.local/share/create_la
 
 ## License
 
-MIT for the code in this repository (see `LICENSE`). Templates you download keep
-their own licenses.
+create_latex is released under the [MIT License](LICENSE). Anyone can use, copy,
+modify, distribute and sell it, also in commercial and closed-source work, as
+long as the copyright notice with the link to this repository stays in every
+copy or substantial part of it:
+
+```
+Copyright (c) 2026 Gabriel André Araújo (https://github.com/n0t1cs/create_latex)
+```
+
+If you build something on top of create_latex, a line such as "Based on
+[create_latex](https://github.com/n0t1cs/create_latex) by Gabriel André Araújo"
+in your README is much appreciated.
+
+As an extra permission, the files create_latex writes into your projects (the
+`main.tex` skeletons, `build.sh`, `.latexmkrc`, `.gitignore` and the other
+template files) are yours to use, change and share in those projects without the
+notice. Your papers, reports, theses and their repositories never need to credit
+create_latex.
+
+Templates you download from publishers and universities keep their own licenses.

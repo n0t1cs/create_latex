@@ -1,4 +1,5 @@
 # .latexmkrc — read by latexmk (build.sh and VS Code LaTeX Workshop)
+# Made by create_latex, https://github.com/n0t1cs/create_latex (free to use in your project)
 $out_dir = 'build';
 
 # .bib files are usually UTF-8 (Zotero, Mendeley): bibtexu handles accented

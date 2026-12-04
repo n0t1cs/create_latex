@@ -1,4 +1,5 @@
 # bash tab-completion for create_latex
+# Copyright (c) 2026 Gabriel André Araújo, https://github.com/n0t1cs/create_latex (MIT License, see LICENSE)
 _create_latex_profiles() {
   local conf="${CREATE_LATEX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/create_latex/config}"
   sed -n 's/^[[:space:]]*\[[[:space:]]*profile[[:space:]]\+\([A-Za-z0-9_.-]*\)[[:space:]]*\].*/\1/p' "$conf" 2>/dev/null

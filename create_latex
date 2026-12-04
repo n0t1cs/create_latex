@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  create_latex — scaffold a ready-to-compile LaTeX project from a template
-#  MIT License — see README.md for installation and template download links
+#  Copyright (c) 2026 Gabriel André Araújo, https://github.com/n0t1cs/create_latex (MIT License, see LICENSE)
+#  Installation and template download links: README.md
 #
 #  create_latex [-p <profile>] [--local] <project_name> <template>
 #  create_latex --template <t> | --profile <p> | --info     (inside a project)
